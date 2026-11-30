@@ -77,28 +77,49 @@ app.post('/api/feedback', async (req, res) => {
 });
 
 // Generate AI Itinerary (Gemini)
+const MODEL_PRIORITY = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash"
+];
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 app.post('/api/generate-itinerary', async (req, res) => {
-    try {
-        const { prompt } = req.body;
+    const { prompt } = req.body;
 
-        if (!prompt) {
-            return res.status(400).json({ error: "Prompt is required" });
-        }
-
-        if (!process.env.GEMINI_API_KEY) {
-            return res.status(500).json({ error: "GEMINI_API_KEY is missing in backend environment variables" });
-        }
-
-        const model = genAI.getGenerativeModel({ model: "gemini-3.8-flash" });
-        const result = await model.generateContent(prompt);
-        const itinerary = result.response.text();
-
-        res.json({ success: true, itinerary });
-    } catch (error) {
-        console.error("Gemini API Error:", error);
-        // Sends the detailed error message back to frontend for easy debugging
-        res.status(500).json({ error: error.message || "Failed to generate itinerary" });
+    if (!prompt) {
+        return res.status(400).json({ error: "Prompt is required" });
     }
+
+    if (!process.env.GEMINI_API_KEY) {
+        return res.status(500).json({ error: "GEMINI_API_KEY is missing in environment variables" });
+    }
+
+    let lastError;
+
+    for (const modelName of MODEL_PRIORITY) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const model = genAI.getGenerativeModel({ model: modelName });
+                const result = await model.generateContent(prompt);
+                const itinerary = result.response.text();
+                return res.json({ success: true, itinerary, modelUsed: modelName });
+            } catch (error) {
+                lastError = error;
+                const status = error.status || 0;
+                const isTransient = status === 503 || status === 429 || error.message?.includes("503") || error.message?.includes("429");
+                if (isTransient && attempt === 0) {
+                    await sleep(1500);
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+
+    console.error("All Gemini models failed:", lastError);
+    res.status(503).json({ error: "AI servers are temporarily busy. Please try again in a few seconds." });
 });
 
 
